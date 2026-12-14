@@ -1,60 +1,74 @@
-﻿
-using System;
-
-using System.Data;
+﻿using System;
+using System.Web;
+using System.Web.UI;
+using FacialAttendance.Security;
 
 namespace FacialAttendance
 {
-    public partial class Default : System.Web.UI.Page
+    public partial class Default : Page
     {
         protected void Page_Load(object sender, EventArgs e)
         {
+            // The login page must never be cached and is an implicit logout
+            // when opened with a fresh GET.
+            Response.Cache.SetCacheability(HttpCacheability.NoCache);
+            Response.Cache.SetNoStore();
+
             if (!IsPostBack)
             {
-                // Clear any existing sessions
                 Session.Abandon();
             }
         }
 
         protected void btnLogin_Click(object sender, EventArgs e)
         {
-            string empID = txtEmployeeID.Text.Trim();
-            string pass = txtPassword.Text;
+            lblMessage.Visible = false;
+            lblMessage.Text = string.Empty;
 
-            // Authentication logic here
-            if (AuthenticateStaff(empID, pass))
+            var userId = (txtEmployeeID.Text ?? string.Empty).Trim();
+            var password = txtPassword.Text ?? string.Empty;
+
+            // Keep the user id filled in; never keep the password.
+            txtEmployeeID.Text = userId;
+            txtPassword.Text = string.Empty;
+
+            if (userId.Length == 0 || password.Length == 0)
             {
-                
-                // Redirect to dashboard
-                Response.Redirect("DashBoard.aspx");
+                ShowMessage(Auth.MissingFieldsMessage);
+                return;
             }
-            else
+
+            try
             {
-                // Use a simple alert for invalid credentials
-                string script = "alert('Invalid Employee ID or Password');";
-                ClientScript.RegisterStartupScript(this.GetType(), "error", script, true);
+                string canonicalUserId;
+                string branchCode;
+                string error;
+
+                if (!Auth.TryLogin(userId, password,
+                                   out canonicalUserId, out branchCode, out error))
+                {
+                    ShowMessage(string.IsNullOrEmpty(error)
+                        ? Auth.InvalidCredentialsMessage
+                        : error);
+                    return;
+                }
+
+                Auth.SignIn(canonicalUserId, branchCode);
+
+                Response.Redirect("DashBoard.aspx", false);
+                Context.ApplicationInstance.CompleteRequest();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Default.btnLogin_Click", ex);
+                ShowMessage(Auth.ServiceUnavailableMessage);
             }
         }
 
-        private bool AuthenticateStaff(string id, string password)
+        private void ShowMessage(string message)
         {
-            DataTable dt=null;
-            try { dt=DatabaseHelper.LogIn(id,password); }
-            catch { /* no registrations yet */ }
-            if (dt.Rows.Count > 0)
-            {
-                // Store in session
-                Session["LoggedUser"] = dt.Rows[0]["UserId"].ToString();
-                Session["LoginBranch"] = dt.Rows[0]["Branch_Code"].ToString();
-                if(dt.Rows[0]["UserId"].ToString() == "FAYYAZAB" || dt.Rows[0]["UserId"].ToString().ToUpper()=="KASHIF")
-                    Session["isAdmin"] = "True";
-                else
-                    Session["isAdmin"] = "False";
-
-                return true;
-            }
-            else
-                return false;
+            lblMessage.Text = message;
+            lblMessage.Visible = true;
         }
     }
 }

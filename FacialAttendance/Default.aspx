@@ -117,7 +117,7 @@
                         <span class="input-group-text bg-transparent border-end-0 border-white-20 text-white-50">
                             <i class="fa-solid fa-user-tag"></i>
                         </span>
-                        <asp:TextBox ID="txtEmployeeID" runat="server" CssClass="form-control border-start-0" placeholder="E123456"></asp:TextBox>
+                        <asp:TextBox ID="txtEmployeeID" runat="server" CssClass="form-control border-start-0" placeholder="E123456" required="required" autocomplete="username"></asp:TextBox>
                     </div>
                 </div>
 
@@ -127,10 +127,12 @@
                         <span class="input-group-text bg-transparent border-end-0 border-white-20 text-white-50">
                             <i class="fa-solid fa-key"></i>
                         </span>
-                        <asp:TextBox ID="txtPassword" runat="server" CssClass="form-control border-start-0" TextMode="Password" placeholder="••••••••"></asp:TextBox>
+                        <asp:TextBox ID="txtPassword" runat="server" CssClass="form-control border-start-0" TextMode="Password" placeholder="••••••••" required="required" autocomplete="current-password"></asp:TextBox>
                     </div>
                 </div>
             </div>
+
+            <asp:Label ID="lblMessage" runat="server" CssClass="alert alert-danger d-block text-start" Visible="false" role="alert"></asp:Label>
 
             <asp:Button ID="btnLogin" runat="server" Text="LOGIN" CssClass="btn-primary-custom w-100 shadow-sm" OnClick="btnLogin_Click" />
 

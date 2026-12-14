@@ -193,6 +193,47 @@
             color: var(--accent-color, var(--accent));
         }
 
+        /* ── Session bar ── */
+        .session-bar {
+            width: 100%;
+            max-width: 900px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: .5rem;
+            padding: .55rem .9rem;
+            margin-bottom: 2rem;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            font-size: .72rem;
+            color: var(--muted);
+        }
+        .session-bar strong { color: var(--text); font-weight: 500; }
+        .session-bar .sep { color: var(--border); }
+        .session-bar a {
+            margin-left: auto;
+            color: var(--accent2);
+            text-decoration: none;
+            border: 1px solid rgba(255,107,53,.3);
+            border-radius: 6px;
+            padding: .2rem .6rem;
+        }
+        .session-bar a:hover { background: rgba(255,107,53,.1); }
+
+        .notice {
+            width: 100%;
+            max-width: 900px;
+            display: block;
+            margin-bottom: 1.5rem;
+            padding: .75rem 1rem;
+            border-radius: 10px;
+            background: rgba(255,107,53,.1);
+            border: 1px solid rgba(255,107,53,.3);
+            color: var(--accent2);
+            font-size: .78rem;
+        }
+
         /* ── Footer ── */
         footer {
             margin-top: 4rem;
@@ -227,6 +268,17 @@
         <div class="orb orb-2"></div>
 
         <div class="shell">
+            <div class="session-bar">
+                <span>Signed in as <strong><%: FacialAttendance.Security.Auth.UserId %></strong></span>
+                <span class="sep">·</span>
+                <span><%: FacialAttendance.Security.Auth.Role %></span>
+                <span class="sep">·</span>
+                <span>Branch <%: FacialAttendance.Security.Auth.BranchCode %></span>
+                <a href="Logout.aspx">Logout</a>
+            </div>
+
+            <asp:Label ID="lblNotice" runat="server" CssClass="notice" Visible="false" role="alert"></asp:Label>
+
             <header>
                 <div class="logo-badge">Facial Attendance System</div>
                 <h1>Habib<span>Qatar</span></h1>

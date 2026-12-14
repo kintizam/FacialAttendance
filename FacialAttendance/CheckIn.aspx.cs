@@ -1,67 +1,95 @@
 using System;
-
+using System.Collections.Generic;
+using System.Web;
 using System.Web.Script.Serialization;
-using System.Web.UI;
+using FacialAttendance.Data;
+using FacialAttendance.Security;
 
 namespace FacialAttendance
 {
     // ═══════════════════════════════════════════════════════════════════════
     //  CheckIn.aspx.cs
-    //  Most logic is in FrameHandler.ashx (async AJAX path).
-    //  This code-behind handles page lifecycle + check-in list data endpoint.
+    //  Most logic lives in FrameHandler.ashx (AJAX). This page handles the
+    //  lifecycle and the today's-check-ins JSON endpoint.
     // ═══════════════════════════════════════════════════════════════════════
-    public partial class CheckIn : Page
+    public partial class CheckIn : SecurePage
     {
+        protected override void OnUnauthenticated()
+        {
+            if (string.Equals(Request.QueryString["getlist"], "1", StringComparison.Ordinal))
+            {
+                WriteSessionExpiredJson();
+                return;
+            }
+            base.OnUnauthenticated();
+        }
+
         protected void Page_Load(object sender, EventArgs e)
         {
+            if (SkipPageRender) return;
+
+            // ── AJAX endpoint: ?getlist=1 returns today's check-ins as JSON ──
+            if (string.Equals(Request.QueryString["getlist"], "1", StringComparison.Ordinal))
+            {
+                WriteCheckinList();
+                return;
+            }
 
             if (!IsPostBack)
             {
-                if (Session["LoginBranch"] == null)
-                    Response.Redirect("Default.aspx");
-
-                
+                // Build the recognizer up front; Warmup swallows "no templates".
+                FaceRecognitionEngine.Warmup();
             }
+        }
 
+        private void WriteCheckinList()
+        {
+            SkipPageRender = true;
+            Response.ContentType = "application/json";
+            Response.Cache.SetNoStore();
 
-            // ── AJAX endpoint: ?getlist=1 returns today's check-ins as JSON ──
-            if (Request.QueryString["getlist"] == "1")
+            var jss = new JavaScriptSerializer { MaxJsonLength = 10_000_000 };
+            var items = new List<object>();
+
+            try
             {
-                Response.ContentType = "application/json";
-                Response.Cache.SetNoStore();
-
-                var jss = new JavaScriptSerializer();
-                var records = DatabaseHelper.GetTodayCheckIns();
-
-                // Build a simple anonymous list for JSON serialisation
-                var items = new System.Collections.Generic.List<object>();
+                var records = AttendanceRepository.GetTodayCheckIns(Auth.BranchCode);
                 foreach (var r in records)
                 {
                     items.Add(new
                     {
-                        name = r.EmployeeName,
+                        name = string.IsNullOrEmpty(r.EmployeeName) ? r.EmployeeCode : r.EmployeeName,
+                        code = r.EmployeeCode,
                         timeIn = r.TimeIn
-                        // timeIn = r.TimeIn.HasValue
-                        //             ? DateTime.Today.Add(r.TimeIn.Value).ToString("hh:mm tt")
-                        //             : "--"
                     });
                 }
-
                 Response.Write(jss.Serialize(items));
-                Response.End();
-                return;
             }
-
-            // ── Normal page load ─────────────────────────────────────────────
-            if (!IsPostBack)
+            catch (Exception ex)
             {
-                // Pre-warm the recognizer on a background thread to reduce first-scan latency
-                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                Log.Error("CheckIn.WriteCheckinList", ex);
+                Response.StatusCode = 500;
+                Response.Write(jss.Serialize(new
                 {
-                    try { DatabaseHelper.GetAllFaceRecords(); }
-                    catch { /* no registrations yet */ }
-                });
+                    success = false,
+                    code = "SERVER_ERROR",
+                    message = "Server error. Please try again."
+                }));
             }
+        }
+
+        private void WriteSessionExpiredJson()
+        {
+            SkipPageRender = true;
+            Response.StatusCode = 401;
+            Response.ContentType = "application/json";
+            Response.Cache.SetNoStore();
+            Response.Write(new JavaScriptSerializer().Serialize(new
+            {
+                success = false,
+                code = "SESSION_EXPIRED",
+                message = "Your session has expired. Please sign in again."
+            }));
         }
     }
 }

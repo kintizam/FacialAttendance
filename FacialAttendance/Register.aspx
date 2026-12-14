@@ -156,6 +156,47 @@
         }
         .btn-outline:hover { border-color:var(--muted); color:var(--text); }
 
+        /* ── Session bar ── */
+        .session-bar {
+            display:flex; flex-wrap:wrap; align-items:center; gap:.5rem;
+            background:var(--card); border:1px solid var(--border);
+            border-radius:10px; padding:.55rem .9rem; margin-bottom:1.5rem;
+            font-size:.72rem; color:var(--muted);
+        }
+        .session-bar strong { color:var(--text); font-weight:500; }
+        .session-bar a {
+            margin-left:auto; color:var(--accent); text-decoration:none;
+            border:1px solid rgba(0,229,255,.25); border-radius:6px; padding:.2rem .6rem;
+        }
+        .session-bar a:hover { background:rgba(0,229,255,.08); }
+
+        .server-error {
+            display:block; margin-bottom:1rem; padding:.75rem 1rem;
+            border-radius:8px; font-size:.8rem;
+            background:rgba(255,77,109,.12); border:1px solid rgba(255,77,109,.3);
+            color:var(--danger);
+        }
+
+        /* ── Capture progress ── */
+        .capture-progress { margin-top:1.2rem; }
+        .capture-prompt {
+            font-size:.8rem; color:var(--text); margin-bottom:.55rem;
+            min-height:1.2em;
+        }
+        .progress-track {
+            width:100%; height:8px; background:var(--surface);
+            border:1px solid var(--border); border-radius:999px; overflow:hidden;
+        }
+        .progress-bar {
+            width:0%; height:100%; background:var(--accent);
+            transition:width .25s ease;
+        }
+        .capture-count { margin-top:.45rem; font-size:.7rem; color:var(--muted); }
+        .replace-check {
+            display:block; margin-top:1rem; font-size:.78rem; color:var(--muted);
+        }
+        .replace-check input { margin-right:.45rem; vertical-align:middle; }
+
         /* ── Status message ── */
         #statusMsg {
             margin-top:1rem; padding:.8rem 1rem;
@@ -184,15 +225,25 @@
         <!-- Hidden server-side storage for captured face -->
         <asp:HiddenField ID="hfFaceBase64" runat="server" />
         <asp:HiddenField ID="hfEmpCode"    runat="server" />
-        <asp:HiddenField ID="hfEmpName"    runat="server" />
 
         <div class="topbar">
-            <button type="button" class="back-btn" onclick="location.href='Dashboard.aspx'">← Back</button>
+            <button type="button" class="back-btn" onclick="location.href='DashBoard.aspx'">← Back</button>
             <span class="page-title">Employee Registration</span>
             <span class="badge">Emgu.CV Detection</span>
         </div>
 
         <div class="page">
+
+            <div class="session-bar">
+                <span>Signed in as <strong><%: FacialAttendance.Security.Auth.UserId %></strong></span>
+                <span>·</span>
+                <span><%: FacialAttendance.Security.Auth.Role %></span>
+                <span>·</span>
+                <span>Branch <%: FacialAttendance.Security.Auth.BranchCode %></span>
+                <a href="Logout.aspx">Logout</a>
+            </div>
+
+            <asp:Label ID="lblPageError" runat="server" CssClass="server-error" Visible="false" role="alert"></asp:Label>
 
             <div class="two-col">
                 <!-- ── Live Stream ── -->
@@ -241,12 +292,21 @@
 
                 <div class="btn-row">
                     <button type="button" id="btnStartCam" class="btn btn-outline" onclick="startCamera()">📷 Start Camera</button>
-                    <button type="button" id="btnCapture"  class="btn btn-primary" onclick="captureAndDetect()" disabled>🔍 Start Capture</button>
+                    <button type="button" id="btnCapture"  class="btn btn-primary" onclick="startGuidedCapture()" disabled>🔍 Start Guided Capture</button>
                     <asp:Button ID="btnSave" runat="server" Text="💾 Save to Database"
                         CssClass="btn btn-success"
                         OnClick="btnSave_Click"
                         Enabled="false" />
                 </div>
+
+                <div class="capture-progress">
+                    <div class="capture-prompt" id="promptText">Select an employee, start the camera, then begin the guided capture.</div>
+                    <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+                    <div class="capture-count" id="sampleCount">0 / <%= FacialAttendance.AppConfig.RegisterSamplesRequired %> samples</div>
+                </div>
+
+                <asp:CheckBox ID="chkReplace" runat="server" CssClass="replace-check"
+                    Text=" Replace existing templates for this employee" />
 
                 <div id="statusMsg"></div>
             </div>
@@ -265,18 +325,60 @@
     const ctx     = canvas.getContext('2d');
     const hfBase64 = document.getElementById('<%= hfFaceBase64.ClientID %>');
     const hfCode   = document.getElementById('<%= hfEmpCode.ClientID %>');
-    const hfName   = document.getElementById('<%= hfEmpName.ClientID %>');
 
-    let stream = null;
-    let isCapturing = false;
+    let stream    = null;
+    let running   = false;
+    let samples   = [];
+    let lastGray  = null;
+
+    const REQUIRED = <%= FacialAttendance.AppConfig.RegisterSamplesRequired %>;
+
+    const PROMPTS = [
+        'Look straight ahead',
+        'Look straight ahead',
+        'Look straight ahead',
+        'Turn your head slightly LEFT',
+        'Turn your head slightly RIGHT',
+        'Tilt your head slightly UP',
+        'Tilt your head slightly DOWN',
+        'Neutral expression',
+        'Look straight ahead',
+        'Turn your head slightly LEFT',
+        'Turn your head slightly RIGHT',
+        'Neutral expression'
+    ];
+
+    function buildPrompts(count) {
+        const list = PROMPTS.slice();
+        while (list.length < count) list.push('Look straight ahead');
+        return list.slice(0, count);
+    }
+
+    function sleep(ms) {
+        return new Promise(res => setTimeout(res, ms));
+    }
 
     // ── Employee dropdown change ──────────────────────────────────────────
     function onEmployeeChange(sel) {
+        if (running) return;
         const opt = sel.options[sel.selectedIndex];
         const code = opt.getAttribute('data-code') || '';
         document.getElementById('txtEmpCodeDisplay').value = code;
         hfCode.value = code;
-        hfName.value = opt.text;
+        resetSamples();
+        if (code) {
+            showStatus('Employee selected. Start the camera and begin the guided capture.', 'info');
+        }
+    }
+
+    function resetSamples() {
+        samples  = [];
+        lastGray = null;
+        hfBase64.value = '';
+        setProgress(0, 0);
+        document.getElementById('<%= btnSave.ClientID %>').disabled = true;
+        document.getElementById('promptText').textContent =
+            'Select an employee, start the camera, then begin the guided capture.';
     }
 
     // ── Start camera ──────────────────────────────────────────────────────
@@ -289,69 +391,177 @@
             video.srcObject = stream;
             document.getElementById('btnCapture').disabled = false;
             document.getElementById('btnStartCam').textContent = '✅ Camera Active';
-            showStatus('Camera started. Select an employee and click Capture.', 'info');
+            document.getElementById('promptText').textContent =
+                'Camera ready. Select an employee and click "Start Guided Capture".';
+            showStatus('Camera started. Select an employee and click Start Guided Capture.', 'info');
         } catch (err) {
-            showStatus('Camera access denied: ' + err.message, 'err');
+            showStatus('Camera access was denied or is unavailable. Serve the site over HTTPS or use localhost.', 'err');
         }
     }
 
-    // ── Capture frame and send to server for detection ────────────────────
-    async function captureAndDetect() {
+    // ── One detect request (raw JPEG) ─────────────────────────────────────
+    async function detectFrame() {
+        canvas.width  = video.videoWidth  || 640;
+        canvas.height = video.videoHeight || 480;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+
+        const resp = await fetch('Handlers/FrameHandler.ashx?action=detect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream', 'X-FA-Request': '1' },
+            body: blob,
+            credentials: 'same-origin'
+        });
+
+        if (resp.status === 401) {
+            location.href = 'Default.aspx';
+            return { ok: false, status: 'auth' };
+        }
+        if (resp.status === 403) {
+            return { ok: false, status: 'forbidden', message: 'Administrator access is required.' };
+        }
+
+        const data = await resp.json();
+        return { ok: !!data.success, status: data.code, message: data.message, data: data };
+    }
+
+    // ── Grayscale 100×100 pixel compare (near-duplicate guard) ────────────
+    function toGray100(base64) {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => {
+                const c = document.createElement('canvas');
+                c.width = 100; c.height = 100;
+                const g = c.getContext('2d');
+                g.drawImage(img, 0, 0, 100, 100);
+                const src = g.getImageData(0, 0, 100, 100).data;
+                const gray = new Uint8ClampedArray(100 * 100);
+                for (let i = 0; i < gray.length; i++) {
+                    gray[i] = Math.round(0.299 * src[i * 4] +
+                                         0.587 * src[i * 4 + 1] +
+                                         0.114 * src[i * 4 + 2]);
+                }
+                resolve(gray);
+            };
+            img.onerror = reject;
+            img.src = 'data:image/jpeg;base64,' + base64;
+        });
+    }
+
+    function meanAbsDiff(a, b) {
+        let sum = 0;
+        for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+        return sum / a.length;
+    }
+
+    // ── Progress / preview helpers ────────────────────────────────────────
+    function setProgress(done, accepted) {
+        const pct = REQUIRED > 0 ? Math.min(100, (done / REQUIRED) * 100) : 0;
+        document.getElementById('progressBar').style.width = pct + '%';
+        document.getElementById('sampleCount').textContent =
+            accepted + ' / ' + REQUIRED + ' samples';
+    }
+
+    function updatePreview(base64) {
+        const img = document.getElementById('<%= imgFaceCrop.ClientID %>');
+        const ph  = document.getElementById('facePlaceholder');
+        img.src = 'data:image/jpeg;base64,' + base64;
+        img.style.display = 'block';
+        ph.style.display  = 'none';
+    }
+
+    // ── Guided multi-sample capture ───────────────────────────────────────
+    async function startGuidedCapture() {
         if (!stream) { showStatus('Start the camera first.', 'err'); return; }
+        if (!hfCode.value) { showStatus('Please select an employee first.', 'err'); return; }
+        if (running) return;
 
-        const ddl  = document.getElementById('<%= ddlEmployee.ClientID %>');
-        const code = hfCode.value;
-        if (!code) { showStatus('Please select an employee first.', 'err'); return; }
+        running  = true;
+        samples  = [];
+        lastGray = null;
+        hfBase64.value = '';
 
-        if (isCapturing) return;
-        isCapturing = true;
+        const btn      = document.getElementById('btnCapture');
+        const saveBtn  = document.getElementById('<%= btnSave.ClientID %>');
+        const prompts  = buildPrompts(REQUIRED);
 
-        const btn = document.getElementById('btnCapture');
-        btn.innerHTML = '<span class="spinner"></span> Detecting…';
-        btn.disabled  = true;
+        btn.disabled = true;
+        saveBtn.disabled = true;
+        setProgress(0, 0);
 
-        try {
-            // Draw current video frame to canvas
-            canvas.width  = video.videoWidth  || 640;
-            canvas.height = video.videoHeight || 480;
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        let aborted = false;
 
-            // Convert to Blob (JPEG)
-            const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+        for (let i = 0; i < REQUIRED && !aborted; i++) {
+            const prompt = prompts[i];
+            document.getElementById('promptText').textContent =
+                prompt + ' — sample ' + (i + 1) + ' of ' + REQUIRED;
 
-            // POST to handler
-            const resp = await fetch('Handlers/FrameHandler.ashx?action=detect', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/octet-stream' },
-                body: blob
-            });
-            const data = await resp.json();
+            let accepted = false;
 
-            if (!data.success) {
-                showStatus('⚠ ' + data.message, 'err');
-            } else {
-                // Display detected face crop
-                const img  = document.getElementById('<%= imgFaceCrop.ClientID %>');
-                const ph   = document.getElementById('facePlaceholder');
-                img.src    = 'data:image/jpeg;base64,' + data.faceBase64;
-                img.style.display = 'block';
-                ph.style.display  = 'none';
+            for (let attempt = 0; attempt < 6 && !accepted && !aborted; attempt++) {
+                await sleep(attempt === 0 ? 600 : 400);
 
-                // Store base64 in hidden field for server save
-                hfBase64.value = data.faceBase64;
+                let r;
+                try {
+                    r = await detectFrame();
+                } catch (err) {
+                    showStatus('Network error while contacting the server. Please retry.', 'err');
+                    continue;
+                }
 
-                // Enable Save button
-                document.getElementById('<%= btnSave.ClientID %>').disabled = false;
-                showStatus('✅ Face detected successfully! Click "Save to Database" to register.', 'ok');
+                if (r.status === 'auth') { aborted = true; break; }
+                if (!r.ok) {
+                    showStatus('⚠ ' + (r.message || 'Face detection failed.'), 'err');
+                    continue;
+                }
+
+                let gray;
+                try {
+                    gray = await toGray100(r.data.faceBase64);
+                } catch (err) {
+                    showStatus('Could not read the captured sample. Please retry.', 'err');
+                    continue;
+                }
+
+                if (lastGray && meanAbsDiff(lastGray, gray) < 8) {
+                    showStatus('Sample too similar — ' + prompt.toLowerCase() + ' and try again.', 'err');
+                    continue;
+                }
+
+                samples.push(r.data.faceBase64);
+                lastGray = gray;
+                updatePreview(r.data.faceBase64);
+                setProgress(i + 1, samples.length);
+                showStatus('✅ Sample ' + samples.length + ' of ' + REQUIRED + ' captured.', 'ok');
+                accepted = true;
             }
-        } catch (err) {
-            showStatus('Error: ' + err.message, 'err');
-        } finally {
-            btn.innerHTML = '🔍 Start Capture';
-            btn.disabled  = false;
-            isCapturing   = false;
+
+            if (!accepted && !aborted) {
+                aborted = true;
+                showStatus('Could not capture a good sample. Check lighting, face the camera and try again.', 'err');
+            }
+
+            if (!aborted && i < REQUIRED - 1) await sleep(400);
+        }
+
+        running = false;
+        btn.disabled = false;
+
+        if (!aborted && samples.length === REQUIRED) {
+            hfBase64.value = JSON.stringify(samples);
+            saveBtn.disabled = false;
+            document.getElementById('promptText').textContent =
+                'All samples captured. Click Save to Database.';
+            showStatus('✅ ' + REQUIRED + ' samples captured. Click Save to Database.', 'ok');
+        } else if (!aborted) {
+            setProgress(samples.length, samples.length);
+            showStatus('Capture incomplete. Please run the guided capture again.', 'err');
+        } else {
+            setProgress(samples.length, samples.length);
         }
     }
+
 
     // ── Status helper ─────────────────────────────────────────────────────
     function showStatus(msg, type) {

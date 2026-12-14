@@ -77,6 +77,7 @@
     <Reference Include="System.Web" />
     <Reference Include="System.Xml" />
     <Reference Include="System.Configuration" />
+    <Reference Include="System.Runtime.Caching" />
     <Reference Include="System.Web.Services" />
     <Reference Include="System.EnterpriseServices" />
   </ItemGroup>
@@ -89,11 +90,18 @@
     <Content Include="App_Data\haarcascade_frontalface_default.xml">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
+    <Content Include="App_Data\haarcascade_eye.xml">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <Content Include="App_Data\haarcascade_eye_tree_eyeglasses.xml">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
     <Content Include="CheckIn.aspx" />
     <Content Include="CheckOut.aspx" />
     <Content Include="DatabaseSetup.sql" />
     <Content Include="DashBoard.aspx" />
     <Content Include="Default.aspx" />
+    <Content Include="Logout.aspx" />
     <Content Include="Register.aspx" />
     <Content Include="Web.config" />
   </ItemGroup>
@@ -106,15 +114,33 @@
       <DependentUpon>CheckOut.aspx</DependentUpon>
       <SubType>ASPXCodeBehind</SubType>
     </Compile>
+    <Compile Include="AppConfig.cs" />
+    <Compile Include="Data\AttendanceRepository.cs" />
+    <Compile Include="Data\Db.cs" />
+    <Compile Include="Data\FaceTemplateRepository.cs" />
+    <Compile Include="Data\ScanLogRepository.cs" />
     <Compile Include="DatabaseHelper.cs" />
+    <Compile Include="Logic\BlinkAnalyzer.cs" />
+    <Compile Include="Logic\BranchPolicy.cs" />
+    <Compile Include="Logic\CheckoutRules.cs" />
+    <Compile Include="Logic\FaceSelector.cs" />
+    <Compile Include="Logic\LivenessChallenge.cs" />
+    <Compile Include="Logic\RecognitionVoting.cs" />
     <Compile Include="DashBoard.aspx.cs">
       <DependentUpon>DashBoard.aspx</DependentUpon>
       <SubType>ASPXCodeBehind</SubType>
     </Compile>
     <Compile Include="FaceRecognitionEngine.cs" />
+    <Compile Include="Log.cs" />
     <Compile Include="Handlers\FrameHandler.ashx.cs">
       <DependentUpon>FrameHandler.ashx</DependentUpon>
     </Compile>
+    <Compile Include="Logout.aspx.cs">
+      <DependentUpon>Logout.aspx</DependentUpon>
+      <SubType>ASPXCodeBehind</SubType>
+    </Compile>
+    <Compile Include="Security\Auth.cs" />
+    <Compile Include="Security\SecurePage.cs" />
     <Compile Include="Default.aspx.cs">
       <DependentUpon>Default.aspx</DependentUpon>
       <SubType>ASPXCodeBehind</SubType>

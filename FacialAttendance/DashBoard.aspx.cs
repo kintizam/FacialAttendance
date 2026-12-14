@@ -1,26 +1,24 @@
 using System;
-using System.Web.UI;
+using FacialAttendance.Security;
 
 namespace FacialAttendance
 {
-    public partial class DashBoard : Page
+    public partial class DashBoard : SecurePage
     {
         protected global::System.Web.UI.WebControls.Label lblSvrDate;
+        protected global::System.Web.UI.WebControls.Label lblNotice;
         protected global::System.Web.UI.HtmlControls.HtmlAnchor lnkRegister;
 
         protected void Page_Load(object sender, EventArgs e)
         {
             lblSvrDate.Text = $"Date: {DateTime.Now:ddd dd-MMM-yyyy}";
 
-            if (!IsPostBack)
-            {
-                if (Session["LoginBranch"] == null)
-                    Response.Redirect("Default.aspx");
+            lnkRegister.Visible = Auth.IsAdmin;
 
-                if (Session["isAdmin"].ToString() == "True")
-                    lnkRegister.Visible = true;
-                else
-                    lnkRegister.Visible = false;
+            if (string.Equals(Request.QueryString["msg"], "forbidden", StringComparison.OrdinalIgnoreCase))
+            {
+                lblNotice.Text = "You do not have permission to access that page.";
+                lblNotice.Visible = true;
             }
         }
     }

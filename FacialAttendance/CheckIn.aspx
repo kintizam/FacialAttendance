@@ -47,6 +47,29 @@
 
         .page { position:relative; z-index:1; max-width:1100px; margin:0 auto; padding:2rem; }
 
+        /* ── Session bar ── */
+        .session-bar {
+            display:flex; flex-wrap:wrap; align-items:center; gap:.5rem;
+            background:var(--card); border:1px solid var(--border);
+            border-radius:10px; padding:.55rem .9rem; margin-bottom:1.5rem;
+            font-size:.72rem; color:var(--muted);
+        }
+        .session-bar strong { color:var(--text); font-weight:500; }
+        .session-bar a {
+            margin-left:auto; color:var(--accent); text-decoration:none;
+            border:1px solid rgba(255,107,53,.3); border-radius:6px; padding:.2rem .6rem;
+        }
+        .session-bar a:hover { background:rgba(255,107,53,.1); }
+
+        /* ── Result banner ── */
+        .result-banner {
+            display:none; margin-bottom:1.5rem; padding:.9rem 1.1rem;
+            border-radius:10px; font-size:.85rem; line-height:1.5;
+        }
+        .result-banner.ok   { display:block; background:rgba(0,217,126,.12); border:1px solid rgba(0,217,126,.35); color:var(--success); }
+        .result-banner.warn { display:block; background:rgba(255,184,77,.12); border:1px solid rgba(255,184,77,.35); color:#ffb84d; }
+        .result-banner.err  { display:block; background:rgba(255,77,109,.12); border:1px solid rgba(255,77,109,.35); color:var(--danger); }
+
         /* ── Live clock ── */
         .live-clock {
             text-align:center; margin-bottom:2rem;
@@ -97,6 +120,22 @@
             animation:scan 2s linear infinite; pointer-events:none; opacity:.6;
         }
         @keyframes scan{ 0%{top:0%} 100%{top:100%} }
+
+        /* ── Liveness cue ── */
+        .liveness-cue {
+            position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+            width:120px; height:120px; border-radius:50%;
+            border:6px solid rgba(255,255,255,.30); display:none;
+            pointer-events:none; transition:border-color .15s ease, box-shadow .15s ease;
+        }
+        .liveness-cue.on {
+            border-color:var(--success);
+            box-shadow:0 0 34px rgba(0,217,126,.75);
+        }
+        .scan-prompt {
+            margin-top:.75rem; font-size:.78rem; color:var(--text);
+            text-align:center; min-height:1.2em;
+        }
 
         canvas { display:none; }
 
@@ -183,6 +222,17 @@
 
         <div class="page">
 
+            <div class="session-bar">
+                <span>Signed in as <strong><%: FacialAttendance.Security.Auth.UserId %></strong></span>
+                <span>·</span>
+                <span><%: FacialAttendance.Security.Auth.Role %></span>
+                <span>·</span>
+                <span>Branch <%: FacialAttendance.Security.Auth.BranchCode %></span>
+                <a href="Logout.aspx">Logout</a>
+            </div>
+
+            <div id="resultBanner" class="result-banner" role="alert"></div>
+
             <!-- Live clock -->
             <div class="live-clock" id="clockDisplay">00:00:00</div>
             <div class="live-date" style="text-align:center;margin-bottom:2rem" id="dateDisplay"></div>
@@ -213,13 +263,15 @@
                         <div class="cam-box">
                             <video id="videoFeed" autoplay playsinline muted></video>
                             <div id="faceOverlay"></div>
+                            <div id="livenessCue" class="liveness-cue"></div>
                             <div class="scan-line"></div>
                         </div>
                         <canvas id="captureCanvas"></canvas>
+                        <div class="scan-prompt" id="scanPrompt">Start the camera, then press Scan.</div>
                         <div class="controls">
                             <button type="button" class="btn btn-cam" onclick="startCamera()">📷 Start Camera</button>
-                            <button type="button" id="btnToggleScan" class="btn btn-scan"
-                                    onclick="toggleAutoScan()" disabled>🔍 Start Scanning</button>
+                            <button type="button" id="btnScan" class="btn btn-scan"
+                                    onclick="startScan()" disabled>🔍 Scan</button>
                         </div>
                     </div>
                 </div>
@@ -253,16 +305,18 @@
         const canvas = document.getElementById('captureCanvas');
         const ctx2d = canvas.getContext('2d');
         const overlay = document.getElementById('faceOverlay');
+        const cue = document.getElementById('livenessCue');
+        const promptEl = document.getElementById('scanPrompt');
 
         let stream = null;
-        let scanTimer = null;
-        let isScanning = false;
-        let isBusy = false;
+        let scanState = 'idle';       // idle | challenge | capturing | uploading | result
         let cnt = { checkedIn: 0, attempts: 0, fails: 0 };
 
-        const cooldowns = {};
-        const COOLDOWN_MS = 10000;
-        const INTERVAL_MS = <%= System.Configuration.ConfigurationManager.AppSettings["CaptureIntervalMs"] ?? "800" %>;
+        const MAX_FRAMES = 60;
+        const JPEG_QUALITY = 0.75;
+        const SUSPECT_CODES = ['NOT_RECOGNISED', 'AMBIGUOUS_IDENTITY', 'NO_TEMPLATES',
+                               'LIVENESS_FAILED', 'NO_FACE', 'FACE_SWAPPED',
+                               'MULTIPLE_FACES', 'CHALLENGE_INVALID'];
 
         // ── Live clock ──────────────────────────────────────────────────────
         (function tick() {
@@ -282,96 +336,234 @@
                     audio: false
                 });
                 video.srcObject = stream;
-                document.getElementById('btnToggleScan').disabled = false;
+                document.getElementById('btnScan').disabled = (scanState !== 'idle');
+                promptEl.textContent = 'Camera ready. Look at the camera and press Scan.';
             } catch (err) {
-                alert('Camera error: ' + err.message);
+                showBanner('Camera access was denied or is unavailable. Serve the site over HTTPS or use localhost.', 'err');
             }
         }
 
-        // ── Auto-scan toggle ────────────────────────────────────────────────
-        function toggleAutoScan() {
-            const btn = document.getElementById('btnToggleScan');
-            if (!isScanning) {
-                isScanning = true;
-                btn.textContent = '⏹ Stop Scanning';
-                btn.classList.add('active');
-                scanTimer = setInterval(scanFrame, INTERVAL_MS);
+        function setState(next) {
+            scanState = next;
+            const btn = document.getElementById('btnScan');
+            if (next === 'idle') {
+                btn.disabled = !stream;
+                btn.innerHTML = '🔍 Scan';
             } else {
-                isScanning = false;
-                btn.textContent = '🔍 Start Scanning';
-                btn.classList.remove('active');
-                clearInterval(scanTimer);
-                overlay.style.display = 'none';
+                btn.disabled = true;
+                const labels = {
+                    challenge: 'Preparing…',
+                    capturing: 'Capturing…',
+                    uploading: 'Verifying…',
+                    result: 'Please wait…'
+                };
+                btn.innerHTML = '<span class="spinner"></span> ' + (labels[next] || 'Busy…');
             }
         }
 
-        // ── Capture one frame and send to server ────────────────────────────
-        async function scanFrame() {
-            if (isBusy || !stream) return;
-            isBusy = true;
+        function showCue(on) {
+            cue.classList.toggle('on', !!on);
+            cue.style.display = on ? 'block' : 'none';
+        }
 
+        function sleep(ms) {
+            return new Promise(res => setTimeout(res, ms));
+        }
+
+        function showBanner(message, kind) {
+            const banner = document.getElementById('resultBanner');
+            banner.textContent = message || '';
+            banner.className = 'result-banner ' + (kind || '');
+        }
+
+        function hideBanner() {
+            const banner = document.getElementById('resultBanner');
+            banner.textContent = '';
+            banner.className = 'result-banner';
+        }
+
+        // ── Scan button state machine: idle → challenge → capturing → uploading → result ──
+        async function startScan() {
+            if (scanState !== 'idle' || !stream) return;
+
+            hideBanner();
+            overlay.style.display = 'none';
+            setState('challenge');
+
+            let challenge;
             try {
+                const resp = await fetch('Handlers/FrameHandler.ashx?action=challenge&kind=checkin', {
+                    method: 'POST',
+                    headers: { 'X-FA-Request': '1' },
+                    credentials: 'same-origin'
+                });
+                if (resp.status === 401) { location.href = 'Default.aspx'; return; }
+                if (resp.status === 403) {
+                    showBanner('Administrator access is required.', 'err');
+                    setState('idle');
+                    return;
+                }
+                challenge = await resp.json();
+            } catch (err) {
+                showBanner('Network error while contacting the server. Please try again.', 'err');
+                setState('idle');
+                return;
+            }
+
+            if (!challenge || !challenge.success) {
+                showBanner((challenge && challenge.message) || 'Could not start a scan. Please try again.', 'err');
+                setState('idle');
+                return;
+            }
+
+            setState('capturing');
+            const burst = await captureBurst(challenge);
+            if (!burst || burst.blobs.length === 0) {
+                showBanner('No frames were captured. Please try again.', 'err');
+                setState('idle');
+                return;
+            }
+
+            setState('uploading');
+            const fd = new FormData();
+            burst.blobs.forEach((blob, i) => fd.append('f' + i, blob, 'f' + i + '.jpg'));
+            fd.append('times', JSON.stringify(burst.times));
+            fd.append('challengeId', challenge.id);
+
+            let data;
+            try {
+                const resp = await fetch('Handlers/FrameHandler.ashx?action=checkin', {
+                    method: 'POST',
+                    headers: { 'X-FA-Request': '1' },
+                    body: fd,
+                    credentials: 'same-origin'
+                });
+                if (resp.status === 401) { location.href = 'Default.aspx'; return; }
+                data = await resp.json();
+            } catch (err) {
+                showBanner('Network error while uploading the scan. Please try again.', 'err');
+                setState('idle');
+                return;
+            }
+
+            cnt.attempts++;
+            document.getElementById('cntAttempts').textContent = cnt.attempts;
+
+            setState('result');
+            handleResult(data || {});
+
+            setTimeout(() => {
+                if (scanState === 'result') {
+                    setState('idle');
+                    promptEl.textContent = 'Look at the camera and press Scan.';
+                }
+            }, 4000);
+        }
+
+        async function captureBurst(challenge) {
+            const fps = Math.max(1, Math.min(30, challenge.fps || 10));
+            const interval = Math.round(1000 / fps);
+            const captureMs = Math.max(1000, challenge.captureMs || 3600);
+            const cueMs = Math.max(0, challenge.cueMs || 0);
+
+            const blobs = [];
+            const times = [];
+            const start = performance.now();
+            let lastT = -1;
+
+            showCue(false);
+            promptEl.textContent = 'Look at the camera. Blink ONCE when the circle turns GREEN.';
+
+            while (true) {
+                let t = Math.round(performance.now() - start);
+                if (t <= lastT) t = lastT + 1;
+                lastT = t;
+
+                if (t >= cueMs) showCue(true);
+
                 canvas.width = video.videoWidth || 640;
                 canvas.height = video.videoHeight || 480;
                 ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-                const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.82));
-
-                const resp = await fetch('Handlers/FrameHandler.ashx?action=checkin', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/octet-stream' },
-                    body: blob
-                });
-                const data = await resp.json();
-
-                cnt.attempts++;
-                document.getElementById('cntAttempts').textContent = cnt.attempts;
-
-                if (!data.success) {
-                    if (data.message && data.message.includes('not recognised')) {
-                        cnt.fails++;
-                        document.getElementById('cntFails').textContent = cnt.fails;
-                    }
-                    overlay.style.display = 'none';
-                    return;
+                const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', JPEG_QUALITY));
+                if (blob) {
+                    blobs.push(blob);
+                    times.push(t);
                 }
 
-                const empCode = data.employeeCode;
+                if (t >= captureMs || times.length >= MAX_FRAMES) break;
+                await sleep(interval);
+            }
 
-                // Cooldown check
-                const last = cooldowns[empCode] || 0;
-                if (Date.now() - last < COOLDOWN_MS) return;
-                cooldowns[empCode] = Date.now();
+            showCue(false);
+            return { blobs: blobs, times: times };
+        }
 
-                // Face overlay box
-                if (data.rect) {
-                    const scaleX = video.clientWidth / canvas.width;
-                    const scaleY = video.clientHeight / canvas.height;
-                    overlay.style.left = (data.rect.x * scaleX) + 'px';
-                    overlay.style.top = (data.rect.y * scaleY) + 'px';
-                    overlay.style.width = (data.rect.width * scaleX) + 'px';
-                    overlay.style.height = (data.rect.height * scaleY) + 'px';
-                    overlay.style.display = 'block';
-                }
+        function handleResult(data) {
+            const code = data.code || '';
+            const amber = ['ALREADY_MARKED', 'ABSENT', 'ON_LEAVE',
+                           'NO_CHECKIN', 'ALREADY_CHECKED_OUT', 'TOO_EARLY',
+                           'WRONG_BRANCH'];
 
+            if (code === 'OK' && data.success) {
                 if (data.acted) {
                     cnt.checkedIn++;
                     document.getElementById('cntCheckedIn').textContent = cnt.checkedIn;
-                    // Refresh the list immediately after a new check-in
-                    loadCheckinList();
                 }
-
-            } catch (err) {
-                console.error('scanFrame error:', err);
-            } finally {
-                isBusy = false;
+                showBanner(data.message || 'Checked in successfully.', 'ok');
+                drawOverlay(data.rect);
+                loadCheckinList();
+                return;
             }
+
+            if (SUSPECT_CODES.indexOf(code) >= 0) {
+                cnt.fails++;
+                document.getElementById('cntFails').textContent = cnt.fails;
+            }
+
+            showBanner(data.message || 'Check-in failed. Please try again.',
+                       amber.indexOf(code) >= 0 ? 'warn' : 'err');
+
+            if (data.retryAfter > 0) lockScan(data.retryAfter);
+        }
+
+        function lockScan(seconds) {
+            const btn = document.getElementById('btnScan');
+            if (!(seconds > 0)) return;
+            scanState = 'locked';
+            let remaining = Math.ceil(seconds);
+            btn.disabled = true;
+            const tickLock = () => {
+                if (remaining <= 0) {
+                    scanState = 'idle';
+                    btn.disabled = !stream;
+                    btn.innerHTML = '🔍 Scan';
+                    promptEl.textContent = 'Look at the camera and press Scan.';
+                    return;
+                }
+                btn.innerHTML = '⏳ Wait ' + remaining + 's';
+                remaining--;
+                setTimeout(tickLock, 1000);
+            };
+            tickLock();
+        }
+
+        function drawOverlay(rect) {
+            if (!rect) { overlay.style.display = 'none'; return; }
+            const scaleX = video.clientWidth / canvas.width;
+            const scaleY = video.clientHeight / canvas.height;
+            overlay.style.left = (rect.x * scaleX) + 'px';
+            overlay.style.top = (rect.y * scaleY) + 'px';
+            overlay.style.width = (rect.width * scaleX) + 'px';
+            overlay.style.height = (rect.height * scaleY) + 'px';
+            overlay.style.display = 'block';
         }
 
         // ── Today's Check-In List ───────────────────────────────────────────
         async function loadCheckinList() {
             try {
-                const resp = await fetch('CheckIn.aspx?getlist=1', { cache: 'no-store' });
+                const resp = await fetch('CheckIn.aspx?getlist=1', { cache: 'no-store', credentials: 'same-origin' });
+                if (resp.status === 401) { location.href = 'Default.aspx'; return; }
                 const data = await resp.json();
 
                 const list = document.getElementById('checkinList');
@@ -411,7 +603,7 @@
 
         window.addEventListener('beforeunload', () => {
             if (stream) stream.getTracks().forEach(t => t.stop());
-            clearInterval(scanTimer);
+            showCue(false);
         });
     </script>
 </body>
